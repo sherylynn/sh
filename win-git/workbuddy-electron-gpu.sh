@@ -16,10 +16,44 @@ WORKBUDDY_RESOURCES=/opt/WorkBuddy/resources
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 info() { printf '==> %s\n' "$*" >&2; }
 
+get_package_version() {
+  dpkg-query -W -f='${Version}' workbuddy 2>/dev/null
+}
+
+runtime_is_current() {
+  local version asar_hash
+  [[ -x "$INSTALL_DIR/current/electron" ]] || return 1
+  [[ -r "$INSTALL_DIR/current/.workbuddy-asar-sha256" &&
+     -r "$INSTALL_DIR/current/.workbuddy-package-version" &&
+     -r "$INSTALL_DIR/current/.electron-version" ]] || return 1
+  [[ "$(cat "$INSTALL_DIR/current/.electron-version")" == "$ELECTRON_VERSION" ]] || return 1
+  version="$(get_package_version)" || return 1
+  [[ -n "$version" && "$(cat "$INSTALL_DIR/current/.workbuddy-package-version")" == "$version" ]] || return 1
+  [[ -r "$WORKBUDDY_RESOURCES/app.asar" ]] || return 1
+  asar_hash=$(sha256sum "$WORKBUDDY_RESOURCES/app.asar" | awk '{print $1}')
+  [[ "$asar_hash" == "$(cat "$INSTALL_DIR/current/.workbuddy-asar-sha256")" ]]
+}
+
+resolve_node() {
+  command -v node >/dev/null 2>&1 && return 0
+  # XFCE's service session has only /usr/bin in PATH even when an interactive
+  # shell sourced allToolsrc. Locate the already-installed user Node without
+  # relying on an alias or a login shell.
+  local candidate
+  for candidate in "$HOME"/tools/node/node-v*-linux-arm64/bin/node; do
+    if [[ -x "$candidate" ]]; then
+      export PATH="$(dirname "$candidate"):$PATH"
+      return 0
+    fi
+  done
+  return 1
+}
+
 require_platform() {
   [[ "$(uname -m)" == aarch64 ]] || die '仅支持 aarch64'
   [[ -r "$WORKBUDDY_RESOURCES/app.asar" ]] || die '请先安装官方 WorkBuddy ARM64 DEB'
-  for program in sha256sum unzip curl node setsid; do
+  resolve_node || die '找不到 Node.js；检查 ~/tools/node 或 toolsRC'
+  for program in sha256sum unzip curl node setsid flock; do
     command -v "$program" >/dev/null 2>&1 || die "缺少工具：$program"
   done
   local node_major
@@ -119,9 +153,11 @@ smoke_test() {
 build_runtime() {
   require_platform
   mkdir -p "$INSTALL_DIR"
-  local archive stage source_sha new_sha entry
+  local archive stage source_sha new_sha entry source_version
   archive=$(download_archive)
   source_sha=$(sha256sum "$WORKBUDDY_RESOURCES/app.asar" | awk '{print $1}')
+  source_version=$(get_package_version)
+  [[ -n "$source_version" ]] || die 'WorkBuddy 官方 DEB 未正确安装'
   stage=$(mktemp -d "$INSTALL_DIR/.stage-XXXXXX")
   trap '[[ -z "${stage:-}" || ! -d "$stage" ]] || rm -rf -- "$stage"' EXIT
   info "解压官方 Electron ${ELECTRON_VERSION} 至隔离 staging"
@@ -137,10 +173,16 @@ build_runtime() {
   new_sha=$(sha256sum "$stage/resources/app.asar" | awk '{print $1}')
   [[ "$source_sha" == "$new_sha" ]] || die '复制前后的官方 app.asar 不一致'
   printf '%s\n' "$source_sha" > "$stage/.workbuddy-asar-sha256"
+  printf '%s\n' "$source_version" > "$stage/.workbuddy-package-version"
   printf '%s\n' "$ELECTRON_VERSION" > "$stage/.electron-version"
   printf '%s\n' "$ELECTRON_SHA256" > "$stage/.electron-archive-sha256"
   [[ "$(ELECTRON_RUN_AS_NODE=1 "$stage/electron" -p 'process.versions.electron')" == "$ELECTRON_VERSION" ]] || die 'Electron 版本不匹配'
   smoke_test "$stage"
+  # APT or the official updater may replace the DEB while this long-running
+  # test is in progress. Never promote assets from a no-longer-current source.
+  [[ "$(get_package_version)" == "$source_version" &&
+     "$(sha256sum "$WORKBUDDY_RESOURCES/app.asar" | awk '{print $1}')" == "$source_sha" ]] ||
+    die '官方 WorkBuddy 在 GPU 兼容测试期间更新，请重新运行安装器'
   # Safe promotion after passing real GPU/UI verification. Never remove the
   # previously working runtime before the new one is fully staged and tested.
   if [[ -d "$INSTALL_DIR/previous" ]]; then
@@ -154,8 +196,25 @@ build_runtime() {
   info "已部署 NewHome WorkBuddy Electron ${ELECTRON_VERSION} GPU 运行时：$INSTALL_DIR/current"
 }
 
+with_upgrade_lock() {
+  require_platform
+  mkdir -p "$INSTALL_DIR"
+  exec 9>"$INSTALL_DIR/.upgrade.lock"
+  flock -w 300 9 || die '另一个 WorkBuddy GPU 升级过程尚未结束'
+  if [[ "$1" == ensure ]] && runtime_is_current; then
+    return 0
+  fi
+  if [[ "$1" == ensure ]]; then
+    info '检测到官方 WorkBuddy 版本变化或 GPU runtime 未准备好；自动更新并实测 GPU 运行时'
+  fi
+  build_runtime
+  runtime_is_current || die 'GPU runtime 更新后未通过官方 DEB 版本校验'
+}
+
 case "${1:---help}" in
-  --install) build_runtime ;;
+  --install) with_upgrade_lock install ;;
+  --ensure) with_upgrade_lock ensure ;;
+  --check-current) runtime_is_current ;;
   --diagnose)
     printf 'Official DEB: '; dpkg-query -W -f='${Version} ${Architecture}\n' workbuddy
     printf 'Runtime: %s\n' "$INSTALL_DIR/current"
@@ -167,6 +226,8 @@ case "${1:---help}" in
 WorkBuddy 官方 ARM64 应用 + Electron 45.5.0 (Chromium 156) GPU 兼容运行时：
   --install   校验 Electron 官方 SHA-256、隔离替换 Electron 运行时；
               用独立 profile 实测 Adreno GPU + WorkBuddy 页面成功才发布
+  --ensure  只在官方 WorkBuddy 的包版本/应用 SHA 变化时自动重建、校验并启用
+  --check-current  检查当前 Electron runtime 是否与官方包一致（不修改）
   --diagnose  查看当前已验证 GPU runtime
 
 数据和官方 DEB 保持原样；不执行老移植脚本，不修改 NewHome 合成器。

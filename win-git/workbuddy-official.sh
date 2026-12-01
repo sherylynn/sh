@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPDATE_API='https://copilot.tencent.com/v2/update?platform=workbuddy-linux-arm64-deb'
 CACHE_DIR="${WORKBUDDY_OFFICIAL_CACHE:-$HOME/tools/cache/workbuddy-official}"
 LAUNCHER=/usr/local/bin/workbuddy-wayland
+GPU_TOOLS=/usr/local/libexec/newhome-workbuddy
 LEGACY_DIR="$HOME/tools/workbuddy-desktop"
 
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -58,7 +59,13 @@ print(x.get("sha256hash", ""))
 
 configure_launcher() {
   [[ -x /opt/WorkBuddy/workbuddy ]] || die '官方 WorkBuddy 未安装'
+  install -d -m 0755 "$GPU_TOOLS"
+  install -m 0755 "$SCRIPT_DIR/workbuddy-electron-gpu.sh" "$GPU_TOOLS/workbuddy-electron-gpu.sh"
+  install -m 0755 "$SCRIPT_DIR/workbuddy-electron-gpu-check.cjs" "$GPU_TOOLS/workbuddy-electron-gpu-check.cjs"
   install -m 0755 "$SCRIPT_DIR/workbuddy-wayland.sh" "$LAUNCHER"
+  # Standard Linux PATH prefers /usr/local/bin over /usr/bin. Keep a durable
+  # native command even if a later official DEB re-registers alternatives.
+  ln -sfn workbuddy-wayland /usr/local/bin/workbuddy
 
   # 官方 DEB 使用 Debian alternatives 管理 /usr/bin/workbuddy。
   # 保留原版作为低优先级可选项；在 auto 模式下，普通 CLI 也优先走
@@ -95,7 +102,7 @@ configure_launcher() {
 alias workbuddy='/usr/local/bin/workbuddy-wayland'
 alias workbuddy-data='/usr/local/bin/workbuddy-wayland'
 EOF
-  info "启动器：$LAUNCHER，desktop：$user_desktop，rc：$rcfile"
+  info "启动器：/usr/local/bin/workbuddy → $LAUNCHER，desktop：$user_desktop，rc：$rcfile"
 }
 
 cleanup_legacy() {
@@ -156,13 +163,14 @@ case "${1:---help}" in
   --install          安装最新官方 ARM64 DEB、GPU Electron 运行时与 Wayland 启动器
   --update           官方 DEB 更新后重新构建 GPU 运行时，实测成功才替换
   --gpu-runtime-install 仅为现有官方 DEB 安装并实测 Electron 45 GPU 运行时
-  --setup            仅部署启动器和 toolsRC（不下载）
+  --setup            部署持久 GPU 升级器、workbuddy 命令、桌面入口和 toolsRC（不下载）
   --cleanup-legacy   备份旧移植版启动配置，再删除 ~/tools/workbuddy-desktop
   --diagnose         查看官方包、Wayland 基础状态
 
-桌面/终端使用 workbuddy。默认 auto，优先经过 GPU 实测的 Electron 45；
-官方原版仍保留在 /opt/WorkBuddy，GPU runtime 失效/版本不匹配自动软件回退。
-WORKBUDDY_GPU_MODE=software 可强制原版，hardware 可拒绝不安全回退。
+桌面/终端直接执行 workbuddy。默认 auto，与 hardware 一样使用 GPU；
+官方 DEB 更新后自动重建并验证匹配的 GPU runtime，不静默降级。
+若新版本无法通过 GPU 验证，则报错并保留官方原版 /opt/WorkBuddy。
+WORKBUDDY_GPU_MODE=software 可手动强制原版软件回退。
 EOF
     ;;
   *) die "未知参数：$1" ;;
