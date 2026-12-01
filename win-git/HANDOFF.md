@@ -1,5 +1,12 @@
 # 工作交接记录（2026-08-18）
 
+> **2026-12-01 更新：本文件的 WorkBuddy DMG 移植说明仅保留历史研究价值。**
+> ARM64 Linux 的当前权威方案是腾讯官方 DEB + NewHome Electron 45 GPU 运行时：
+> `win-git/workbuddy-official.sh --install`（安装）或直接 `workbuddy`（启动）。
+> 详见 `docs/workbuddy-official-linux-arm64.md`。旧 `workbuddy-desktop.sh`
+> 已标记为 Legacy，ARM64 Linux 的普通调用会转发到官方构建链，不得再
+> 使用历史 DMG/`start.sh` 方案覆盖 `workbuddy` 命令。
+
 给接手的 AI / 协作者：先读本节「环境注意事项」，否则命令全都跑不起来。
 
 ## 0. 环境注意事项（重要）

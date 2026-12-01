@@ -35,7 +35,8 @@
 - 安装、更新入口：`bash ~/sh/win-git/workbuddy-official.sh --install`（或 `--update`）。本机安装验证：`dpkg-query -W workbuddy` 为 `5.11.6`，官方原版为 `/opt/WorkBuddy/workbuddy`；`/usr/bin/workbuddy` 的 auto alternative 在完成 GPU 安装后指向 NewHome wrapper。可用 `--setup` 单独修复启动器与 `toolsRC/allToolsrc`。
 - 新桌面入口 `~/.local/share/applications/workbuddy.desktop` 调用 `/usr/local/bin/workbuddy-wayland`；`~/tools/rc/workbuddyrc` 的 `workbuddy` 别名也指向官方启动器。**不再引用旧移植版 app/start.sh**。
 - `--cleanup-legacy` 仅在官方程序与启动器都存在时删除旧 `~/tools/workbuddy-desktop` 和对应的 `~/.cache/workbuddy-desktop` Electron ZIP；保留旧脚本入口配置备份在 `~/tools/cache/workbuddy-official/legacy-config-backup`，并保留 `~/.workbuddy`、`~/.config/WorkBuddy`、`~/tools/workbuddy-desktop-data` 等数据。
-- 旧移植脚本 `win-git/workbuddy-desktop.sh` 仍有其他开发中的本地**未提交修改**，本任务不覆盖、删除或提交该源代码文件；它不再是已安装的运行入口。
+- 旧移植脚本 `win-git/workbuddy-desktop.sh` 已标记为 **Legacy**；在 ARM64 Linux 上普通执行（无参或 `--install`）和 `--update`（可带 `--yes`）、`--setup`、`--diagnose`、`--gpu-runtime-install` 全部转到 `workbuddy-official.sh`。`--dmg`、`--electron-zip`、`patch`、旧脚本的 `--uninstall` 等操作默认拒绝，防止旧移植脚本重新覆盖已验证的 GPU 入口或误删除数据。仅手动设置 `WORKBUDDY_ENABLE_LEGACY_DMG=1` 才能进行有风险的历史研究。
+- 旧脚本的另一组 Electron GPU 默认参数修改早已存在于本地**未提交工作区**，本次仅提交新增的 Legacy 入口标记与转发逻辑；该组原有修改保持未提交，不进入本次 commit。新安装与自动更新不依赖这些历史修改。
 
 ## NewHome / Wayland 显示
 

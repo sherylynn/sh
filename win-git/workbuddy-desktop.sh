@@ -1,6 +1,47 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# LEGACY ONLY: historical macOS DMG -> Linux ARM64 port, retained for research.
+# Default ARM64 Linux installation is the official Tencent ARM64 DEB plus the
+# verified Electron 45 / Chromium 156 GPU runtime, NOT this old DMG pipeline.
+# See win-git/workbuddy-official.sh and docs/workbuddy-official-linux-arm64.md.
+#
+# Preserve old port flags and implementation for explicit historical debugging,
+# but never let a normal ARM64 Linux invocation overwrite the modern launcher.
+if [[ "$(uname -s)" == Linux && "$(uname -m)" == aarch64 ]]; then
+  if [[ "${WORKBUDDY_ENABLE_LEGACY_DMG:-0}" != 1 ]]; then
+    _wb_official="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/workbuddy-official.sh"
+    case "${1:-}" in
+      ''|--install)
+        [[ $# -le 1 ]] || { echo 'ARM64 Linux: --install 不接受旧 DMG 移植参数。' >&2; exit 2; }
+        exec bash "$_wb_official" --install ;;
+      --update)
+        # Historically --update could be used with --yes. Official DEB update
+        # requires no second confirmation and builds the new GPU runtime.
+        [[ $# -eq 1 || ( $# -eq 2 && "$2" == --yes ) ]] || {
+          echo 'ARM64 Linux: --update 仅接受可选的 --yes。' >&2; exit 2;
+        }
+        exec bash "$_wb_official" --update ;;
+      --setup|--gpu-runtime-install|--diagnose)
+        [[ $# -eq 1 ]] || { echo 'ARM64 Linux: 不接受额外旧移植参数。' >&2; exit 2; }
+        exec bash "$_wb_official" "$1" ;;
+      --dry-run)
+        [[ $# -eq 1 ]] || { echo 'ARM64 Linux: --dry-run 不接受额外参数。' >&2; exit 2; }
+        printf '%s\n' 'Legacy DMG 移植已停用；ARM64 Linux 使用 workbuddy-official.sh --install（官方 DEB + 已验证 Electron GPU runtime）。'
+        exit 0 ;;
+      -h|--help)
+        printf '%s\n' 'Legacy: 本脚本的 macOS DMG 移植路径不再用于 ARM64 Linux。'
+        printf '%s\n' '安装/升级请使用 workbuddy-official.sh；日常启动直接执行 workbuddy。'
+        exec bash "$_wb_official" --help ;;
+      *)
+        echo 'ARM64 Linux: 旧 DMG 参数、patch 或卸载操作已禁用；请使用官方 DEB + NewHome GPU 构建链。' >&2
+        echo '仅历史研究需要旧管线时，可显式设置 WORKBUDDY_ENABLE_LEGACY_DMG=1（不可用作默认安装）。' >&2
+        exit 2 ;;
+    esac
+  fi
+  echo '警告：显式启用 LEGACY WorkBuddy DMG 移植脚本；此管线不得作为 ARM64 Linux 默认构建。' >&2
+fi
+
 # WorkBuddy（@genie/workbuddy-desktop）macOS DMG → Linux arm64 移植脚本
 #
 # 仿照本目录 traework-desktop.sh 的结构（中文提示、die/info/warn、/sdcard/Download
