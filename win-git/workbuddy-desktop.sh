@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 
 # LEGACY ONLY: historical macOS DMG -> Linux ARM64 port, retained for research.
-# Default ARM64 Linux installation is the official Tencent ARM64 DEB plus the
-# verified Electron 45 / Chromium 156 GPU runtime, NOT this old DMG pipeline.
+# Default ARM64 Linux installation is the unmodified official Tencent ARM64 DEB,
+# NOT this old DMG pipeline or a replacement Electron runtime.
 # See win-git/workbuddy-official.sh and docs/workbuddy-official-linux-arm64.md.
 #
 # Preserve old port flags and implementation for explicit historical debugging,
@@ -17,24 +17,27 @@ if [[ "$(uname -s)" == Linux && "$(uname -m)" == aarch64 ]]; then
         exec bash "$_wb_official" --install ;;
       --update)
         # Historically --update could be used with --yes. Official DEB update
-        # requires no second confirmation and builds the new GPU runtime.
+        # requires no second confirmation and never replaces Electron.
         [[ $# -eq 1 || ( $# -eq 2 && "$2" == --yes ) ]] || {
           echo 'ARM64 Linux: --update 仅接受可选的 --yes。' >&2; exit 2;
         }
         exec bash "$_wb_official" --update ;;
-      --setup|--gpu-runtime-install|--diagnose)
+      --setup|--diagnose)
         [[ $# -eq 1 ]] || { echo 'ARM64 Linux: 不接受额外旧移植参数。' >&2; exit 2; }
         exec bash "$_wb_official" "$1" ;;
+      --gpu-runtime-install)
+        echo '自建 GPU 运行时已停用，请使用 workbuddy-official.sh --setup。' >&2
+        exit 2 ;;
       --dry-run)
         [[ $# -eq 1 ]] || { echo 'ARM64 Linux: --dry-run 不接受额外参数。' >&2; exit 2; }
-        printf '%s\n' 'Legacy DMG 移植已停用；ARM64 Linux 使用 workbuddy-official.sh --install（官方 DEB + 已验证 Electron GPU runtime）。'
+        printf '%s\n' 'Legacy DMG 移植已停用；ARM64 Linux 使用 workbuddy-official.sh --install（纯官方 DEB）。'
         exit 0 ;;
       -h|--help)
         printf '%s\n' 'Legacy: 本脚本的 macOS DMG 移植路径不再用于 ARM64 Linux。'
         printf '%s\n' '安装/升级请使用 workbuddy-official.sh；日常启动直接执行 workbuddy。'
         exec bash "$_wb_official" --help ;;
       *)
-        echo 'ARM64 Linux: 旧 DMG 参数、patch 或卸载操作已禁用；请使用官方 DEB + NewHome GPU 构建链。' >&2
+        echo 'ARM64 Linux: 旧 DMG 参数、patch 或卸载操作已禁用；请使用纯官方 DEB。' >&2
         echo '仅历史研究需要旧管线时，可显式设置 WORKBUDDY_ENABLE_LEGACY_DMG=1（不可用作默认安装）。' >&2
         exit 2 ;;
     esac

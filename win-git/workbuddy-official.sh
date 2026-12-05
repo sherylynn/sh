@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 从腾讯官方 Linux ARM64 通道安装/更新 WorkBuddy，替代 Mac DMG 移植版。
+# 从腾讯官方 Linux ARM64 通道安装/更新原版 WorkBuddy；不替换 Electron、不打 GPU 补丁。
 # 不清理 ~/.workbuddy、~/.config/WorkBuddy 等用户数据。
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPDATE_API='https://copilot.tencent.com/v2/update?platform=workbuddy-linux-arm64-deb'
@@ -59,37 +59,38 @@ print(x.get("sha256hash", ""))
 
 configure_launcher() {
   [[ -x /opt/WorkBuddy/workbuddy ]] || die '官方 WorkBuddy 未安装'
-  install -d -m 0755 "$GPU_TOOLS"
-  install -m 0755 "$SCRIPT_DIR/workbuddy-electron-gpu.sh" "$GPU_TOOLS/workbuddy-electron-gpu.sh"
-  install -m 0755 "$SCRIPT_DIR/workbuddy-electron-gpu-check.cjs" "$GPU_TOOLS/workbuddy-electron-gpu-check.cjs"
+  # 旧快捷方式仍可能引用此路径：只保留 NewHome 会话适配，不修改应用。
   install -m 0755 "$SCRIPT_DIR/workbuddy-wayland.sh" "$LAUNCHER"
-  # Standard Linux PATH prefers /usr/local/bin over /usr/bin. Keep a durable
-  # native command even if a later official DEB re-registers alternatives.
+  if [[ -e /usr/local/bin/workbuddy || -L /usr/local/bin/workbuddy ]]; then
+    [[ -L /usr/local/bin/workbuddy && "$(readlink -f /usr/local/bin/workbuddy)" == "$LAUNCHER" ]] ||
+      die '/usr/local/bin/workbuddy 不是原有 NewHome 链接，请人工核对'
+  fi
   ln -sfn workbuddy-wayland /usr/local/bin/workbuddy
 
-  # 官方 DEB 使用 Debian alternatives 管理 /usr/bin/workbuddy。
-  # 保留原版作为低优先级可选项；在 auto 模式下，普通 CLI 也优先走
-  # NewHome Wayland/GPU wrapper。显式手动选择的 alternative 不覆盖。
+  # /usr/bin 由官方 DEB 管理，注销旧的 150 优先级 GPU alternative。
   if command -v update-alternatives >/dev/null 2>&1; then
-    update-alternatives --install /usr/bin/workbuddy workbuddy "$LAUNCHER" 150
+    if update-alternatives --list workbuddy 2>/dev/null | grep -Fxq "$LAUNCHER"; then
+      update-alternatives --remove workbuddy "$LAUNCHER"
+    fi
+    [[ "$(readlink -f /usr/bin/workbuddy)" == /opt/WorkBuddy/workbuddy ]] ||
+      die '官方 workbuddy alternative 未指向原版，请检查'
   fi
 
-  # 局部桌面覆盖只改启动命令；图标、WMClass 与上游包保持一致。
   local official_desktop=/usr/share/applications/workbuddy.desktop
   local user_desktop="$HOME/.local/share/applications/workbuddy.desktop"
   [[ -f "$official_desktop" ]] || die '官方包没有 desktop entry'
   mkdir -p "${user_desktop%/*}"
   if [[ -f "$user_desktop" ]] && grep -Fq "$LEGACY_DIR" "$user_desktop"; then
-    cp -a "$user_desktop" "$HOME/tools/cache/workbuddy-official/legacy-desktop-entry.bak"
+    mkdir -p "$CACHE_DIR"
+    cp -a "$user_desktop" "$CACHE_DIR/legacy-desktop-entry.bak"
   fi
+  # root chroot 下仅增加必需的会话启动适配；不指定 GPU 模式。
   cp "$official_desktop" "$user_desktop"
   sed -i 's@^Exec=.*@Exec=/usr/local/bin/workbuddy-wayland %U@' "$user_desktop"
   if command -v desktop-file-validate >/dev/null 2>&1; then
-    desktop-file-validate "$user_desktop" 2>&1 || die '官方 desktop entry 校验失败'
+    desktop-file-validate "$user_desktop" 2>&1 || die 'desktop entry 校验失败'
   fi
 
-  # 统一注册到 toolsRC/allToolsrc。保留原用户数据，不沿用旧的 DMG 移植命令。
-  # toolsinit.sh 的历史变量使用不符合 nounset；仅在加载期间关闭它。
   set +u
   PREFIX="${PREFIX:-}"
   TMPDIR="${TMPDIR:-}"
@@ -98,11 +99,36 @@ configure_launcher() {
   local rcfile
   rcfile="$(toolsRC workbuddyrc)"
   cat > "$rcfile" <<'EOF'
-# 官方 WorkBuddy ARM64 DEB / NewHome Wayland
+# 官方原版 WorkBuddy ARM64 DEB；仅 NewHome root chroot 会话适配
 alias workbuddy='/usr/local/bin/workbuddy-wayland'
 alias workbuddy-data='/usr/local/bin/workbuddy-wayland'
 EOF
-  info "启动器：/usr/local/bin/workbuddy → $LAUNCHER，desktop：$user_desktop，rc：$rcfile"
+  info '启动器已恢复官方程序，/usr/bin/workbuddy 由官方包管理，不再自动构建 GPU runtime'
+}
+
+cleanup_gpu_runtime() {
+  # 仅移除本项目曾安装的 GPU 工具及明确标记为自建的 Electron 副本。
+  # 不触碰正式 profile、测试 HOME、登录数据或官方 DEB。
+  local runtime="$HOME/tools/workbuddy-electron" d
+  if [[ -d "$runtime" ]]; then
+    (
+      flock -n 9 || die '仍有旧 GPU 升级进程，请退出后重试'
+      for d in "$runtime/current" "$runtime/previous" "$runtime"/previous-*; do
+        [[ -d "$d" && ! -L "$d" && -f "$d/.electron-version" && -f "$d/.workbuddy-asar-sha256" && -x "$d/electron" ]] || continue
+        # 不删除仍被使用的自建 Electron 可执行文件。
+        local exe
+        for exe in /proc/[0-9]*/exe; do
+          if [[ "$(readlink "$exe" 2>/dev/null || :)" == "$d/"* ]]; then
+            die "旧 GPU 运行时仍在运行：$d；关闭后重新执行 --setup"
+          fi
+        done
+        info "移除旧 GPU 运行时：$d"
+        rm -rf -- "$d"
+      done
+    ) 9>"$runtime/.upgrade.lock"
+  fi
+  rm -f -- "$GPU_TOOLS/workbuddy-electron-gpu.sh" "$GPU_TOOLS/workbuddy-electron-gpu-check.cjs"
+  rmdir "$GPU_TOOLS" 2>/dev/null || :
 }
 
 cleanup_legacy() {
@@ -133,17 +159,16 @@ case "${1:---help}" in
     require_platform
     deb="$(fetch_official_deb)"
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$deb"
-    "$SCRIPT_DIR/workbuddy-electron-gpu.sh" --install
     configure_launcher
+    cleanup_gpu_runtime
     ;;
   --gpu-runtime-install)
-    require_platform
-    "$SCRIPT_DIR/workbuddy-electron-gpu.sh" --install
-    configure_launcher
+    die '自建 GPU 运行时已停用，请使用 --setup 恢复官方原版'
     ;;
   --setup)
     require_platform
     configure_launcher
+    cleanup_gpu_runtime
     ;;
   --cleanup-legacy)
     require_platform
@@ -154,23 +179,20 @@ case "${1:---help}" in
     printf 'Official executable: %s\n' /opt/WorkBuddy/workbuddy
     printf 'Default workbuddy executable: %s\n' "$(readlink -f /usr/bin/workbuddy)"
     printf 'Wayland socket: %s\n' "${WAYLAND_DISPLAY:-/run/newhome-compositor/wayland-0}"
-    "$SCRIPT_DIR/workbuddy-electron-gpu.sh" --diagnose
-    printf 'WorkBuddy GPU mode default: auto (verified runtime or software fallback)\n'
+    printf 'Launch policy: official DEB only (no Electron replacement or GPU overrides)\n'
+    dpkg -V workbuddy
     ;;
   --help|-h)
     cat <<'EOF'
-官方 WorkBuddy ARM64 DEB：
-  --install          安装最新官方 ARM64 DEB、GPU Electron 运行时与 Wayland 启动器
-  --update           官方 DEB 更新后重新构建 GPU 运行时，实测成功才替换
-  --gpu-runtime-install 仅为现有官方 DEB 安装并实测 Electron 45 GPU 运行时
-  --setup            部署持久 GPU 升级器、workbuddy 命令、桌面入口和 toolsRC（不下载）
+官方原版 WorkBuddy ARM64 DEB：
+  --install          安装最新腾讯官方 ARM64 DEB
+  --update           仅更新官方 DEB，不打补丁、不替换 Electron
+  --setup            修复原版启动入口并清理已退役 GPU 运行时（不下载）
   --cleanup-legacy   备份旧移植版启动配置，再删除 ~/tools/workbuddy-desktop
-  --diagnose         查看官方包、Wayland 基础状态
+  --diagnose         查看官方包、入口和软件包完整性
 
-桌面/终端直接执行 workbuddy。默认 auto，与 hardware 一样使用 GPU；
-官方 DEB 更新后自动重建并验证匹配的 GPU runtime，不静默降级。
-若新版本无法通过 GPU 验证，则报错并保留官方原版 /opt/WorkBuddy。
-WORKBUDDY_GPU_MODE=software 可手动强制原版软件回退。
+桌面/终端直接执行 workbuddy；MCP root chroot 仅使用会话启动适配。
+GPU 由官方程序自行决定，不强制开启或禁用；旧 GPU 安装命令已停用。
 EOF
     ;;
   *) die "未知参数：$1" ;;

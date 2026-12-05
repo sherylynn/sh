@@ -40,7 +40,6 @@ expect_route --install --install
 expect_route --update --update
 expect_route --update --update --yes
 expect_route --setup --setup
-expect_route --gpu-runtime-install --gpu-runtime-install
 expect_route --diagnose --diagnose
 expect_route --help --help
 
@@ -49,7 +48,7 @@ bash "$tmp/source/workbuddy-desktop.sh" --dry-run > "$tmp/dry-run.txt"
 grep -Fq '官方 DEB' "$tmp/dry-run.txt"
 [[ ! -s "$WB_LEGACY_ROUTING_LOG" ]]
 
-for blocked in --dmg --electron-zip --no-native --stub-telemetry --uninstall --purge-data patch; do
+for blocked in --gpu-runtime-install --dmg --electron-zip --no-native --stub-telemetry --uninstall --purge-data patch; do
   : > "$WB_LEGACY_ROUTING_LOG"
   if bash "$tmp/source/workbuddy-desktop.sh" "$blocked" > "$tmp/rejected.txt" 2>&1; then
     echo "FAIL: legacy action $blocked unexpectedly succeeded" >&2; exit 1
@@ -59,4 +58,4 @@ for blocked in --dmg --electron-zip --no-native --stub-telemetry --uninstall --p
   }
 done
 
-echo 'WorkBuddy ARM64 Legacy routing: PASS (8 official delegates, dry-run, 7 rejected legacy actions)'
+echo 'WorkBuddy ARM64 Legacy routing: PASS (7 official delegates, dry-run, 8 rejected legacy actions)'
