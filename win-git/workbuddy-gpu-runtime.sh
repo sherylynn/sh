@@ -222,6 +222,16 @@ configure_entries() {
         die "$LAUNCHER_DIR/$name 已存在，不覆盖其他入口"
     fi
   done
+  # User-selected CLI default: independently verified Electron GPU sidecar.
+  # Never replace the Debian package alternative /usr/bin/workbuddy.
+  local primary="$LAUNCHER_DIR/workbuddy"
+  if [[ -e "$primary" || -L "$primary" ]]; then
+    [[ -L "$primary" ]] || die "$primary 是用户文件，拒绝覆盖"
+    case "$(readlink "$primary")" in
+      workbuddy-wayland|workbuddy-gpu) ;;
+      *) die "$primary 不是 NewHome 管理的链接，拒绝覆盖" ;;
+    esac
+  fi
   install -d -m 0755 "$TOOLS_DIR"
   if [[ "$SCRIPT_DIR" != "$TOOLS_DIR" ]]; then
     for name in workbuddy-gpu-runtime.sh workbuddy-gpu-check.cjs workbuddy-gpu.sh workbuddy-old.sh; do
@@ -231,6 +241,7 @@ configure_entries() {
   for name in workbuddy-gpu workbuddy-old; do
     ln -sfn "$TOOLS_DIR/$name.sh" "$LAUNCHER_DIR/$name"
   done
+  ln -sfn workbuddy-gpu "$primary"
 }
 
 with_install_lock() {
@@ -261,12 +272,12 @@ case "${1:---help}" in
     cat <<'EOF'
 独立 WorkBuddy Electron 45 GPU 运行时（官方 DEB 保持原样）：
   --install / --refresh   显式构建、验证与安装独立运行时
-  --setup                仅安装 workbuddy-gpu / workbuddy-old 入口
+  --setup                安装 GPU/旧版入口并令 /usr/local/bin/workbuddy 指向 GPU
   --check-current        只读检查是否匹配官方包版本及 app.asar
   --diagnose             查看版本和 GPU 实测证据
 
-workbuddy-gpu 使用独立 Electron 45；workbuddy-old 运行官方原版并禁用 GPU。
-原 workbuddy 和官方更新链不改变；更新后只在手动 --refresh 时重新复制并验收。
+workbuddy（别名 workbuddy-gpu）运行独立 Electron 45 GPU；workbuddy-old 运行官方原版、只用软件。
+/usr/bin/workbuddy 仍由 Debian 官方包管理。官方更新不自动替换或重建 GPU 副本；不同版本必须手动 --refresh 验收。
 EOF
     ;;
   *) die "未知参数：$1" ;;

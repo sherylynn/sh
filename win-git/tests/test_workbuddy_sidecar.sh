@@ -45,7 +45,41 @@ if bash "$tmp/workbuddy-old"; then exit 1; fi
 ln -sfn "$HOME/tools/workbuddy-gpu/current/electron" "$tmp/proc/123/exe"
 if bash "$tmp/workbuddy-old"; then exit 1; fi
 [[ ! -e "$WB_ARGS" ]]
-# The official updater does not invoke or clean this opt-in sidecar.
+# Validate the actual configure_entries function inside a private directory.
+# Never modify real /usr/local/bin from this test.
+python3 - "$root/workbuddy-gpu-runtime.sh" "$tmp/configure-entry-function.sh" <<'PY_EXTRACT'
+from pathlib import Path
+import sys
+text=Path(sys.argv[1]).read_text()
+start=text.index("configure_entries() {")
+end=text.index("\nwith_install_lock() {",start)
+Path(sys.argv[2]).write_text(text[start:end]+"\n")
+PY_EXTRACT
+(
+  SCRIPT_DIR="$root"
+  TOOLS_DIR="$tmp/entry-tools"
+  LAUNCHER_DIR="$tmp/entry-bin"
+  mkdir -p "$TOOLS_DIR" "$LAUNCHER_DIR"
+  die() { echo "mock installer rejected: $*" >&2; exit 8; }
+  source "$tmp/configure-entry-function.sh"
+  ln -s workbuddy-wayland "$LAUNCHER_DIR/workbuddy"
+  configure_entries
+  [[ "$(readlink "$LAUNCHER_DIR/workbuddy")" == workbuddy-gpu ]]
+  [[ "$(readlink -f "$LAUNCHER_DIR/workbuddy-old")" == "$TOOLS_DIR/workbuddy-old.sh" ]]
+  [[ "$(readlink -f "$LAUNCHER_DIR/workbuddy-gpu")" == "$TOOLS_DIR/workbuddy-gpu.sh" ]]
+  cmp "$TOOLS_DIR/workbuddy-gpu.sh" "$root/workbuddy-gpu.sh"
+  configure_entries  # idempotent after official update
+  [[ "$(readlink "$LAUNCHER_DIR/workbuddy")" == workbuddy-gpu ]]
+  ln -sfn /different-user-command "$LAUNCHER_DIR/workbuddy"
+  if (configure_entries) >"$tmp/reject.stdout" 2>"$tmp/reject.stderr"; then
+    echo 'manager clobbered an unrelated default command' >&2; exit 1
+  fi
+  [[ "$(readlink "$LAUNCHER_DIR/workbuddy")" == /different-user-command ]]
+)
+# The official updater may choose the GPU sidecar, but never build/replace it.
 ! grep -Fq 'workbuddy-gpu-runtime.sh' "$root/workbuddy-official.sh"
 ! grep -Fq 'tools/workbuddy-gpu' "$root/workbuddy-official.sh"
-echo 'WorkBuddy sidecar: PASS (GPU/old routing, stale refusal, active instance guards, no official update hook)'
+grep -Fq 'ln -sfn "$primary" /usr/local/bin/workbuddy' "$root/workbuddy-official.sh"
+grep -Fq "alias workbuddy='/usr/local/bin/workbuddy'" "$root/workbuddy-official.sh"
+grep -Fq 'Exec=/usr/local/bin/workbuddy %U' "$root/workbuddy-official.sh"
+echo 'WorkBuddy sidecar: PASS (GPU/old routing, default promotion, idempotence, unknown link fail-closed, stale refusal, active instance guards, no auto rebuild)'

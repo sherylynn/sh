@@ -61,11 +61,32 @@ configure_launcher() {
   [[ -x /opt/WorkBuddy/workbuddy ]] || die '官方 WorkBuddy 未安装'
   # 旧快捷方式仍可能引用此路径：只保留 NewHome 会话适配，不修改应用。
   install -m 0755 "$SCRIPT_DIR/workbuddy-wayland.sh" "$LAUNCHER"
-  if [[ -e /usr/local/bin/workbuddy || -L /usr/local/bin/workbuddy ]]; then
-    [[ -L /usr/local/bin/workbuddy && "$(readlink -f /usr/local/bin/workbuddy)" == "$LAUNCHER" ]] ||
-      die '/usr/local/bin/workbuddy 不是原有 NewHome 链接，请人工核对'
+  # Persist the user's chosen GPU default across official DEB upgrades.
+  # The verified Electron45 sidecar is separately installed and never rebuilt
+  # here. If its app.asar/version becomes stale, the GPU entry fails closed.
+  local primary=workbuddy-wayland
+  if [[ -L /usr/local/bin/workbuddy-gpu &&
+        "$(readlink -f /usr/local/bin/workbuddy-gpu)" == /usr/local/libexec/newhome-workbuddy-gpu/workbuddy-gpu.sh &&
+        -x /usr/local/libexec/newhome-workbuddy-gpu/workbuddy-gpu.sh &&
+        -L /usr/local/bin/workbuddy-old &&
+        "$(readlink -f /usr/local/bin/workbuddy-old)" == /usr/local/libexec/newhome-workbuddy-gpu/workbuddy-old.sh ]]; then
+    primary=workbuddy-gpu
   fi
-  ln -sfn workbuddy-wayland /usr/local/bin/workbuddy
+  if [[ -e /usr/local/bin/workbuddy || -L /usr/local/bin/workbuddy ]]; then
+    [[ -L /usr/local/bin/workbuddy ]] ||
+      die '/usr/local/bin/workbuddy 是用户文件，不覆盖'
+    case "$(readlink /usr/local/bin/workbuddy)" in
+      workbuddy-wayland) ;;
+      workbuddy-gpu)
+        # The user chose GPU as default. A missing sidecar must never silently
+        # turn workbuddy into the old software engine after an apt upgrade.
+        [[ "$primary" == workbuddy-gpu ]] ||
+          die 'GPU 默认入口已选定，但 workbuddy-gpu 或 workbuddy-old 失效；先运行 GPU 运行时 --setup 修复，拒绝暗中换为旧版软件'
+        ;;
+      *) die '/usr/local/bin/workbuddy 不是 NewHome 管理的链接，不覆盖' ;;
+    esac
+  fi
+  ln -sfn "$primary" /usr/local/bin/workbuddy
 
   # /usr/bin 由官方 DEB 管理，注销旧的 150 优先级 GPU alternative。
   if command -v update-alternatives >/dev/null 2>&1; then
@@ -84,9 +105,9 @@ configure_launcher() {
     mkdir -p "$CACHE_DIR"
     cp -a "$user_desktop" "$CACHE_DIR/legacy-desktop-entry.bak"
   fi
-  # root chroot 下仅增加必需的会话启动适配；不指定 GPU 模式。
+  # Desktop and terminal always use the same explicit GPU/default command.
   cp "$official_desktop" "$user_desktop"
-  sed -i 's@^Exec=.*@Exec=/usr/local/bin/workbuddy-wayland %U@' "$user_desktop"
+  sed -i 's@^Exec=.*@Exec=/usr/local/bin/workbuddy %U@' "$user_desktop"
   if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$user_desktop" 2>&1 || die 'desktop entry 校验失败'
   fi
@@ -99,11 +120,15 @@ configure_launcher() {
   local rcfile
   rcfile="$(toolsRC workbuddyrc)"
   cat > "$rcfile" <<'EOF'
-# 官方原版 WorkBuddy ARM64 DEB；仅 NewHome root chroot 会话适配
-alias workbuddy='/usr/local/bin/workbuddy-wayland'
-alias workbuddy-data='/usr/local/bin/workbuddy-wayland'
+# NewHome WorkBuddy: workbuddy = independently validated GPU Electron45,
+# workbuddy-old = unmodified official Debian package, strict software mode.
+# Rebuild/refresh GPU sidecar only after explicit acceptance, never at launch.
+alias workbuddy='/usr/local/bin/workbuddy'
+alias workbuddy-gpu='/usr/local/bin/workbuddy-gpu'
+alias workbuddy-old='/usr/local/bin/workbuddy-old'
+alias workbuddy-data='/usr/local/bin/workbuddy'
 EOF
-  info '启动器已恢复官方程序，/usr/bin/workbuddy 由官方包管理，不再自动构建 GPU runtime'
+  info "WorkBuddy commands: workbuddy -> $primary; workbuddy-old -> official software; /usr/bin/workbuddy remains apt-owned"
 }
 
 cleanup_gpu_runtime() {
@@ -179,7 +204,7 @@ case "${1:---help}" in
     printf 'Official executable: %s\n' /opt/WorkBuddy/workbuddy
     printf 'Default workbuddy executable: %s\n' "$(readlink -f /usr/bin/workbuddy)"
     printf 'Wayland socket: %s\n' "${WAYLAND_DISPLAY:-/run/newhome-compositor/wayland-0}"
-    printf 'Launch policy: official DEB only; KGSL raster guard in root chroot (WebGL/compositing GPU retained)\n'
+    printf 'Launch policy: NewHome workbuddy -> %s; workbuddy-old -> official software; apt binary intact\n' "$(readlink /usr/local/bin/workbuddy 2>/dev/null || :)"
     dpkg -V workbuddy
     ;;
   --help|-h)
@@ -192,7 +217,7 @@ case "${1:---help}" in
   --diagnose         查看官方包、入口和软件包完整性
 
 桌面/终端直接执行 workbuddy；MCP root chroot 仅使用会话启动适配。
-KGSL 默认仅禁用已验证花屏的 GPU rasterization，保留 GPU compositing/WebGL。可设 WORKBUDDY_RASTER_GUARD=off 临时关闭保护。旧 GPU 安装命令已停用。
+终端 workbuddy 默认使用 Electron45 GPU sidecar；workbuddy-old 使用官方 DEB 软件渲染。官方升级后 GPU 副本不匹配会明确拒绝，需手动 --refresh，不自动编译。
 EOF
     ;;
   *) die "未知参数：$1" ;;
