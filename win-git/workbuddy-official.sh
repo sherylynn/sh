@@ -179,7 +179,7 @@ case "${1:---help}" in
     printf 'Official executable: %s\n' /opt/WorkBuddy/workbuddy
     printf 'Default workbuddy executable: %s\n' "$(readlink -f /usr/bin/workbuddy)"
     printf 'Wayland socket: %s\n' "${WAYLAND_DISPLAY:-/run/newhome-compositor/wayland-0}"
-    printf 'Launch policy: official DEB only (no Electron replacement or GPU overrides)\n'
+    printf 'Launch policy: official DEB only; KGSL raster guard in root chroot (WebGL/compositing GPU retained)\n'
     dpkg -V workbuddy
     ;;
   --help|-h)
@@ -192,7 +192,7 @@ case "${1:---help}" in
   --diagnose         查看官方包、入口和软件包完整性
 
 桌面/终端直接执行 workbuddy；MCP root chroot 仅使用会话启动适配。
-GPU 由官方程序自行决定，不强制开启或禁用；旧 GPU 安装命令已停用。
+KGSL 默认仅禁用已验证花屏的 GPU rasterization，保留 GPU compositing/WebGL。可设 WORKBUDDY_RASTER_GUARD=off 临时关闭保护。旧 GPU 安装命令已停用。
 EOF
     ;;
   *) die "未知参数：$1" ;;
