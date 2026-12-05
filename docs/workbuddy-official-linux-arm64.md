@@ -6,7 +6,7 @@
 - GPU 副本显式构建：bash ~/sh/win-git/workbuddy-gpu-runtime.sh --refresh；不能在软件升级过程中偷偷自动重建或强迫登录数据迁移。
 - 官方 --setup 和独立 --setup 只维护受控命令链接及桌面/别名。遇到已存在的未知用户命令或非 NewHome 链接拒绝覆盖。
 - 默认 workbuddy 与显式 workbuddy-gpu 均调用独立 Electron45 + 官方 app.asar 实体副本，在 NewHome 现有 Wayland/Adreno830/Mesa27 上作 GPU 合成；root 使用所需 --no-sandbox，保留原有场景唯一 owner。
-- workbuddy-old 调用原版 /opt/WorkBuddy/workbuddy --disable-gpu --disable-gpu-compositing，强制纯软件以便随时回退；已运行其他 WorkBuddy 模式时拒绝跨实例激活。已登录用户资料 ~/.workbuddy 和 ~/.config/WorkBuddy 均不删除。
+- workbuddy-old 调用原版 /opt/WorkBuddy/workbuddy --disable-gpu --disable-gpu-compositing，强制纯软件。**如果 GPU 版 workbuddy 正在运行，workbuddy-old 会按 /proc/<pid>/exe + argv 核验唯一主进程，TERM 后等待，必要时精确 SIGKILL，再启动官方版，不再要求手动关闭 GPU 窗口。** 如果 GPU 子进程残留或身份不确定则拒绝重叠启动；原版官方已经运行时不重复打开。反向由官方软件版切换 GPU 仍须正常退出官方窗口。已登录用户资料 ~/.workbuddy 和 ~/.config/WorkBuddy 均不删除。
 - 因官方 Electron37 目前在 Android KGSL 上 GPU compositing 花屏，历史薄包装 workbuddy-wayland 可独立存在供老版本/官方对照，**不能替代用户已指定 GPU 默认命令**。Firefox ESR 的 GPU 参数与 WorkBuddy 两条运行时无关。
 - 未来官方 DEB 如获得 GPU 支持，应明确以原版进程的真实首窗、窗口像素、交互和 GPU renderer A/B 验证，再决定是否退役 Electron45 副本；不能仅凭包升级宣称兼容。
 - 启动命令不下载组件；若 sidecar 版本/app.asar 与新官方包不一致，workbuddy 明确报错并提示显式刷新，不偷偷跑原包软件版。

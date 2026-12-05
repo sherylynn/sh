@@ -22,6 +22,7 @@ for script in workbuddy-gpu workbuddy-old; do
       -e 's@/usr/local/libexec/newhome-workbuddy-gpu/workbuddy-gpu-runtime.sh@'"$tmp"'/manager@g' \
       -e 's@/opt/WorkBuddy/workbuddy@'"$tmp"'/official/workbuddy@g' \
       -e 's@/proc/\[0-9\]\*/exe@'"$tmp"'/proc/[0-9]*/exe@g' \
+      -e 's@^PROC_ROOT=/proc$@PROC_ROOT='"$tmp"'/proc@' \
       "$root/$script.sh" > "$tmp/$script"
 done
 printf 'ready\n' > "$WB_STATE"
@@ -45,6 +46,117 @@ if bash "$tmp/workbuddy-old"; then exit 1; fi
 ln -sfn "$HOME/tools/workbuddy-gpu/current/electron" "$tmp/proc/123/exe"
 if bash "$tmp/workbuddy-old"; then exit 1; fi
 [[ ! -e "$WB_ARGS" ]]
+# workbuddy-old is an explicit mode-switch request. Use synthetic /proc
+# entries and Bash-only kill/sleep mocks: not a single real PID is signaled
+# in these tests, and no user WorkBuddy process is stopped.
+cat > "$tmp/mock-old-kill.sh" <<'SH_MOCK'
+kill() {
+  printf '%s %s\n' "$1" "$2" >> "$WB_SIGNAL_LOG"
+  case "$1" in
+    -TERM)
+      if [[ "$WB_KILL_SCENARIO" == graceful ]]; then
+        rm -f -- "$WB_FAKE_PROCS/$2/exe" "$WB_FAKE_PROCS/$2/cmdline"
+        rm -f -- "$WB_FAKE_PROCS/124/exe" "$WB_FAKE_PROCS/124/cmdline"
+      elif [[ "$WB_KILL_SCENARIO" == pid-reused ]]; then
+        # Simulate PID reuse after SIGTERM; the helper exits but the integer
+        # is now an unrelated executable. No follow-up SIGKILL is permitted.
+        ln -sfn /usr/bin/not-workbuddy "$WB_FAKE_PROCS/$2/exe"
+        rm -f -- "$WB_FAKE_PROCS/124/exe" "$WB_FAKE_PROCS/124/cmdline"
+      fi ;;
+    -KILL)
+      if [[ "$WB_KILL_SCENARIO" == escalation ]]; then
+        rm -f -- "$WB_FAKE_PROCS/123/exe" "$WB_FAKE_PROCS/123/cmdline"
+        rm -f -- "$WB_FAKE_PROCS/124/exe" "$WB_FAKE_PROCS/124/cmdline"
+      fi ;;
+  esac
+  return 0
+}
+sleep() { :; }
+SH_MOCK
+export WB_FAKE_PROCS="$tmp/proc" WB_SIGNAL_LOG="$tmp/signal-log"
+make_mock_gpu() {
+  mkdir -p "$tmp/proc/123" "$tmp/proc/124"
+  ln -sfn "$HOME/tools/workbuddy-gpu/current/electron" "$tmp/proc/123/exe"
+  printf '%s\0' "$HOME/tools/workbuddy-gpu/current/electron" '--ozone-platform=wayland' '--no-sandbox' > "$tmp/proc/123/cmdline"
+  ln -sfn "$HOME/tools/workbuddy-gpu/current/electron" "$tmp/proc/124/exe"
+  printf '%s\0' "$HOME/tools/workbuddy-gpu/current/electron" '--type=gpu-process' > "$tmp/proc/124/cmdline"
+  rm -f -- "$WB_ARGS" "$WB_SIGNAL_LOG"
+}
+# Graceful TERM must stop only the verified browser parent, wait for helpers,
+# and then launch the official version with both software flags.
+make_mock_gpu
+export WB_KILL_SCENARIO=graceful
+BASH_ENV="$tmp/mock-old-kill.sh" bash "$tmp/workbuddy-old" --test 'two words'
+[[ "$(cat "$WB_SIGNAL_LOG")" == '-TERM 123' ]]
+{ printf '%s\n' "$tmp/official/workbuddy" --disable-gpu --disable-gpu-compositing;
+  if (( EUID == 0 )); then echo --no-sandbox; fi
+  printf '%s\n' --test 'two words'; } > "$tmp/expected"
+cmp "$tmp/expected" "$WB_ARGS"
+
+# Multiple independently verified GPU main PIDs: stop each without signaling
+# helper PID 124 (which exits as part of browser shutdown).
+make_mock_gpu
+mkdir -p "$tmp/proc/126"
+ln -sfn "$HOME/tools/workbuddy-gpu/current/electron" "$tmp/proc/126/exe"
+printf '%s\0' "$HOME/tools/workbuddy-gpu/current/electron" '--ozone-platform=wayland' > "$tmp/proc/126/cmdline"
+export WB_KILL_SCENARIO=graceful
+BASH_ENV="$tmp/mock-old-kill.sh" bash "$tmp/workbuddy-old" --test 'two words'
+printf '%s\n' '-TERM 123' '-TERM 126' > "$tmp/expected-multiple"
+cmp "$tmp/expected-multiple" "$WB_SIGNAL_LOG"
+cmp "$tmp/expected" "$WB_ARGS"
+
+# PID reuse between TERM and escalation: do not signal the new foreign
+# executable (even though its numeric PID is identical).
+make_mock_gpu
+export WB_KILL_SCENARIO=pid-reused
+BASH_ENV="$tmp/mock-old-kill.sh" bash "$tmp/workbuddy-old" --test 'two words'
+[[ "$(cat "$WB_SIGNAL_LOG")" == '-TERM 123' ]]
+[[ "$(readlink "$tmp/proc/123/exe")" == /usr/bin/not-workbuddy ]]
+cmp "$tmp/expected" "$WB_ARGS"
+
+# An Electron browser that ignores TERM should receive SIGKILL only after the
+# bounded grace window; helper 124 is not sent any signal by PID.
+make_mock_gpu
+export WB_KILL_SCENARIO=escalation
+BASH_ENV="$tmp/mock-old-kill.sh" bash "$tmp/workbuddy-old" --test 'two words'
+printf '%s\n' '-TERM 123' '-KILL 123' > "$tmp/expected-kills"
+cmp "$tmp/expected-kills" "$WB_SIGNAL_LOG"
+cmp "$tmp/expected" "$WB_ARGS"
+
+# If even verified browser KILL cannot stop the GPU runtime, fail closed:
+# do not attempt to open a competing official WorkBuddy.
+make_mock_gpu
+export WB_KILL_SCENARIO=stuck
+if BASH_ENV="$tmp/mock-old-kill.sh" bash "$tmp/workbuddy-old" --test   > "$tmp/stuck.out" 2>&1; then
+  echo 'workbuddy-old launched while GPU runtime still owned the profile' >&2
+  exit 1
+fi
+cmp "$tmp/expected-kills" "$WB_SIGNAL_LOG"
+[[ ! -e "$WB_ARGS" ]]
+grep -Fq 'GPU WorkBuddy 仍有进程' "$tmp/stuck.out"
+
+# No verified GPU main: a child-only --type=renderer must never be killed by
+# PID reuse or by blindly signaling any Electron process; refuse overlap.
+make_mock_gpu
+rm -f -- "$tmp/proc/123/exe" "$tmp/proc/123/cmdline"
+export WB_KILL_SCENARIO=graceful
+if BASH_ENV="$tmp/mock-old-kill.sh" bash "$tmp/workbuddy-old" --test   > "$tmp/helper.out" 2>&1; then
+  echo 'workbuddy-old opened while a detached GPU helper still lived' >&2
+  exit 1
+fi
+[[ ! -e "$WB_SIGNAL_LOG" && ! -e "$WB_ARGS" ]]
+grep -Fq 'GPU WorkBuddy 仍有进程' "$tmp/helper.out"
+
+# Unrelated executable in the process table must not block the switch and
+# must not be signaled, even if its fake argv contains the GPU executable.
+rm -f -- "$tmp/proc/124/exe" "$tmp/proc/124/cmdline"
+mkdir -p "$tmp/proc/125"
+ln -sfn /usr/bin/not-workbuddy "$tmp/proc/125/exe"
+printf '%s\0' "$HOME/tools/workbuddy-gpu/current/electron" > "$tmp/proc/125/cmdline"
+BASH_ENV="$tmp/mock-old-kill.sh" bash "$tmp/workbuddy-old" --test 'two words'
+[[ ! -e "$WB_SIGNAL_LOG" ]]
+cmp "$tmp/expected" "$WB_ARGS"
+
 # Validate the actual configure_entries function inside a private directory.
 # Never modify real /usr/local/bin from this test.
 python3 - "$root/workbuddy-gpu-runtime.sh" "$tmp/configure-entry-function.sh" <<'PY_EXTRACT'

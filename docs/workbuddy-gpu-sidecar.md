@@ -11,9 +11,16 @@
 | workbuddy-old | 官方 /opt/WorkBuddy/workbuddy，命令参数 --disable-gpu --disable-gpu-compositing，仅软件渲染 |
 | /usr/bin/workbuddy | Debian alternatives 入口，仍指向官方原版，不属于用户默认 PATH /usr/local/bin/workbuddy |
 
-当前 /usr/local/bin/workbuddy 通过受控链接指向 workbuddy-gpu；shell toolsRC/workbuddyrc 也指向相同命令，用户 WorkBuddy Desktop 文件引用 /usr/local/bin/workbuddy %U。GPU 与软件两种进程共享账号/WorkBuddy 单实例锁：切换前要正常退出另一模式，避免一次新命令只是聚焦旧窗口。两种命令都不会主动停止用户已有进程。
+当前 /usr/local/bin/workbuddy 通过受控链接指向 workbuddy-gpu；shell toolsRC/workbuddyrc 也指向相同命令，用户 WorkBuddy Desktop 文件引用 /usr/local/bin/workbuddy %U。GPU 与软件两种进程共享账号/WorkBuddy 单实例锁：**运行 workbuddy-old 时，会识别、结束已经运行的 GPU WorkBuddy 主进程并确认 GPU 相关进程退出，再启动官方纯软件版本，无需先手动关闭 GPU 窗口**。反向从 workbuddy-old 切到 workbuddy，仍需正常退出原版软件窗口；GPU 启动器不会自动结束原版软件进程。
 
 官方升级、--setup 不重新构建 GPU runtime，不写入替换 Electron 的 apt 钩子。独立副本在执行时检查官方包版本、原版与副本 app.asar SHA-256、Electron 版本。升级后如副本过期，workbuddy 明确拒绝启动，需显式执行下方 --refresh 后通过 GPU 和 GUI 验收；workbuddy-old 仍使用新版本官方包。将来官方自带 GPU 若成熟，可将 GPU 后端重新 A/B 后撤销侧载，不提前假定成功。
+
+## workbuddy-old 自动停止 GPU 实例（2026-12-05）
+
+- **触发方式：** 直接在终端执行 workbuddy-old（允许附加普通 WorkBuddy 参数）。目标只限于当前 HOME 中的 ~/tools/workbuddy-gpu/current/electron 的浏览器主进程，必须同时满足 /proc/<pid>/exe 的真实路径和命令行第一个参数；不根据进程名称模糊匹配、不使用 pkill -f 或向整个 process group 发信号。
+- **停止顺序：** 在用户 HOME 下的私有 mode-switch 锁序列化；对精确匹配的 GPU 主 PID 发送 SIGTERM，观察整个 GPU Electron 进程集退出。约 6 秒后如果同一个主进程仍占用，再重新验证 exe/argv 才对该 PID 发送 SIGKILL，随后再等待约 4 秒。被复用的 PID、浏览器 renderer/zygote/gpu-process 和独立 Agent 子进程不作为直接杀死目标。
+- **失败安全：** 如果任何 GPU 相关进程仍存活，或无法判断目标身份，就明确报错且不启动官方实例；原版 WorkBuddy 已在运行时也不重复启动。GPU 命令与 WorkBuddy 数据目录不被修改，不主动清空登录、任务、Cookie 等资料。
+- **验证：** 新增假的 /proc 和 kill 拦截 fixture，覆盖正常 TERM、超时 SIGKILL、目标残留失败、只有 helper 不误杀、无关进程不杀。MCP 原本 GPU 主进程 PID31473 的真实切换验收中，TERM 后 GPU 进程退出，正式软件 WorkBuddy PID23949 带 --disable-gpu --disable-gpu-compositing 启动且创建 X11 窗口，原版 DEB 包校验无变化。验收任务：NH-20261205-1531。
 
 ## 安装、验收与手动刷新
 
